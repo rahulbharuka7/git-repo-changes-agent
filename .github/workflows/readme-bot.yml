@@ -1,0 +1,238 @@
+name: README Bot
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      base_sha:
+        description: 'Base commit SHA'
+        required: false
+      head_sha:
+        description: 'Head commit SHA'
+        required: false
+
+jobs:
+  update-readme:
+    runs-on: ubuntu-latest
+    if: github.event.pull_request.draft == false
+    
+    permissions:
+      contents: write
+      pull-requests: write
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+      
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+      
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      
+      - name: Set environment variables
+        run: |
+          echo "EVENT_TYPE=${{ github.event_name }}" >> $GITHUB_ENV
+          
+          if [ "${{ github.event_name }}" = "push" ]; then
+            echo "BASE_SHA=${{ github.event.before }}" >> $GITHUB_ENV
+            echo "HEAD_SHA=${{ github.sha }}" >> $GITHUB_ENV
+          elif [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "BASE_SHA=${{ github.event.pull_request.base.sha }}" >> $GITHUB_ENV
+            echo "HEAD_SHA=${{ github.event.pull_request.head.sha }}" >> $GITHUB_ENV
+            echo "PR_NUMBER=${{ github.event.pull_request.number }}" >> $GITHUB_ENV
+            echo "PR_TITLE=${{ github.event.pull_request.title }}" >> $GITHUB_ENV
+            echo "PR_BODY=${{ github.event.pull_request.body }}" >> $GITHUB_ENV
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "BASE_SHA=${{ github.event.inputs.base_sha || github.event.before }}" >> $GITHUB_ENV
+            echo "HEAD_SHA=${{ github.event.inputs.head_sha || github.sha }}" >> $GITHUB_ENV
+          fi
+          
+          # Set LLM configuration
+          echo "LLM_PROVIDER=${{ vars.LLM_PROVIDER || 'openai' }}" >> $GITHUB_ENV
+          echo "LLM_MODEL=${{ vars.LLM_MODEL || 'gpt-4-turbo-preview' }}" >> $GITHUB_ENV
+      
+      - name: Create artifacts directory
+        run: mkdir -p artifacts
+      
+      - name: Collect diff data
+        run: |
+          python scripts/collect_diff.py \
+            --base "$BASE_SHA" \
+            --head "$HEAD_SHA" \
+            --event "$EVENT_TYPE" \
+            --pr-number "$PR_NUMBER" \
+            --output artifacts/diff.json
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+      
+      - name: Plan README updates
+        run: |
+          python scripts/plan_readme_update.py \
+            --diff artifacts/diff.json \
+            --readme README.md \
+            --output artifacts/plan.json \
+            --llm-provider "$LLM_PROVIDER" \
+            --llm-model "$LLM_MODEL"
+        env:
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+      
+      - name: Check if updates are needed
+        id: check_updates
+        run: |
+          if [ -f artifacts/plan.json ]; then
+            UPDATE_COUNT=$(jq '.doc_update_plan | length' artifacts/plan.json)
+            RISK_LEVEL=$(jq -r '.risk_level' artifacts/plan.json)
+            echo "update_count=$UPDATE_COUNT" >> $GITHUB_OUTPUT
+            echo "risk_level=$RISK_LEVEL" >> $GITHUB_OUTPUT
+            echo "has_updates=$([ $UPDATE_COUNT -gt 0 ] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
+          else
+            echo "has_updates=false" >> $GITHUB_OUTPUT
+            echo "update_count=0" >> $GITHUB_OUTPUT
+            echo "risk_level=low" >> $GITHUB_OUTPUT
+          fi
+      
+      - name: Apply README patches
+        if: steps.check_updates.outputs.has_updates == 'true'
+        run: |
+          python scripts/apply_readme_patch.py \
+            --plan artifacts/plan.json \
+            --readme README.md
+      
+      - name: Configure Git
+        if: steps.check_updates.outputs.has_updates == 'true'
+        run: |
+          git config --local user.email "readme-bot@github-actions"
+          git config --local user.name "README Bot"
+      
+      - name: Commit changes (Low/Medium Risk)
+        if: steps.check_updates.outputs.has_updates == 'true' && steps.check_updates.outputs.risk_level != 'high'
+        run: |
+          if git diff --quiet README.md; then
+            echo "No changes to commit"
+            exit 0
+          fi
+          
+          # Generate commit message
+          UPDATE_COUNT="${{ steps.check_updates.outputs.update_count }}"
+          RISK_LEVEL="${{ steps.check_updates.outputs.risk_level }}"
+          
+          git add README.md
+          git commit -m "docs(readme): sync with code changes [skip ci]
+
+          Updated $UPDATE_COUNT section(s) based on code changes
+          Risk level: $RISK_LEVEL
+          
+          Auto-generated by README Bot"
+          
+          # Push to current branch
+          git push origin HEAD
+      
+      - name: Create PR for high-risk changes
+        if: steps.check_updates.outputs.has_updates == 'true' && steps.check_updates.outputs.risk_level == 'high'
+        run: |
+          if git diff --quiet README.md; then
+            echo "No changes to create PR for"
+            exit 0
+          fi
+          
+          # Create a new branch for high-risk changes
+          BRANCH_NAME="docs/update-readme-$(git rev-parse --short HEAD)"
+          git checkout -b "$BRANCH_NAME"
+          
+          # Commit changes
+          UPDATE_COUNT="${{ steps.check_updates.outputs.update_count }}"
+          
+          git add README.md
+          git commit -m "docs(readme): sync with code changes
+
+          Updated $UPDATE_COUNT section(s) based on code changes
+          Risk level: high - requires review
+          
+          Auto-generated by README Bot"
+          
+          # Push branch
+          git push origin "$BRANCH_NAME"
+          
+          # Create PR using GitHub CLI
+          gh pr create \
+            --title "📚 High-risk README updates" \
+            --body "## Summary
+          
+          This PR contains high-risk documentation updates that require manual review.
+          
+          **Changes:**
+          - Updated $UPDATE_COUNT README section(s)
+          - Risk level: **HIGH**
+          - Based on commits: ${{ env.BASE_SHA }}...${{ env.HEAD_SHA }}
+          
+          **Evidence:**
+          See artifacts/plan.json for detailed evidence mapping.
+          
+          **Review Required:**
+          - [ ] Verify accuracy of API documentation
+          - [ ] Check for breaking changes
+          - [ ] Validate examples and code snippets
+          
+          Auto-generated by README Bot 🤖" \
+            --label "documentation,needs-review,high-risk" \
+            --base "${{ github.event.repository.default_branch }}"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: readme-bot-artifacts
+          path: artifacts/
+          retention-days: 7
+      
+      - name: Comment on PR (if applicable)
+        if: github.event_name == 'pull_request' && steps.check_updates.outputs.has_updates == 'true'
+        run: |
+          UPDATE_COUNT="${{ steps.check_updates.outputs.update_count }}"
+          RISK_LEVEL="${{ steps.check_updates.outputs.risk_level }}"
+          
+          if [ "$RISK_LEVEL" = "high" ]; then
+            COMMENT="🤖 **README Bot**: Created a separate PR for high-risk documentation updates ($UPDATE_COUNT sections). Please review before merging."
+          else
+            COMMENT="🤖 **README Bot**: Updated $UPDATE_COUNT README section(s) based on your changes (risk: $RISK_LEVEL)."
+          fi
+          
+          gh pr comment ${{ github.event.pull_request.number }} --body "$COMMENT"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      
+      - name: Job summary
+        if: always()
+        run: |
+          echo "## README Bot Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          
+          if [ "${{ steps.check_updates.outputs.has_updates }}" = "true" ]; then
+            echo "✅ **Updates Applied:** ${{ steps.check_updates.outputs.update_count }} section(s)" >> $GITHUB_STEP_SUMMARY
+            echo "🎯 **Risk Level:** ${{ steps.check_updates.outputs.risk_level }}" >> $GITHUB_STEP_SUMMARY
+            
+            if [ "${{ steps.check_updates.outputs.risk_level }}" = "high" ]; then
+              echo "⚠️ **Action:** Created PR for manual review" >> $GITHUB_STEP_SUMMARY
+            else
+              echo "✅ **Action:** Changes committed automatically" >> $GITHUB_STEP_SUMMARY
+            fi
+          else
+            echo "ℹ️ **No documentation updates needed**" >> $GITHUB_STEP_SUMMARY
+          fi
+          
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "📊 **Changed Files:** $(jq '.files | length' artifacts/diff.json 2>/dev/null || echo 'N/A')" >> $GITHUB_STEP_SUMMARY
+          echo "🔄 **Event:** ${{ github.event_name }}" >> $GITHUB_STEP_SUMMARY

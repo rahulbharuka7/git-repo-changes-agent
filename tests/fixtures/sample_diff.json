@@ -1,0 +1,72 @@
+{
+  "base": "abc123def456",
+  "head": "def456ghi789",
+  "files": [
+    {
+      "path": "src/api.py",
+      "status": "M",
+      "language": "python",
+      "hunks": [
+        {
+          "old_start": 120,
+          "old_lines": 0,
+          "new_start": 120,
+          "new_lines": 12,
+          "patch": "@@ -120,0 +120,12 @@\n+def get_items(limit: int = 10) -> List[Item]:\n+    \"\"\"Get a list of items.\n+    \n+    Args:\n+        limit: Maximum number of items to return\n+    \n+    Returns:\n+        List of Item objects\n+    \"\"\"\n+    return db.query(Item).limit(limit).all()\n+"
+        }
+      ]
+    },
+    {
+      "path": "src/routes.py",
+      "status": "M",
+      "language": "python",
+      "hunks": [
+        {
+          "old_start": 45,
+          "old_lines": 0,
+          "new_start": 45,
+          "new_lines": 8,
+          "patch": "@@ -45,0 +45,8 @@\n+@app.get(\"/v1/items\")\n+async def list_items(limit: int = Query(10, ge=1, le=100)):\n+    \"\"\"List items endpoint.\"\"\"\n+    items = get_items(limit)\n+    return {\"items\": items, \"count\": len(items)}\n+"
+        }
+      ]
+    },
+    {
+      "path": "cli/commands.py",
+      "status": "M",
+      "language": "python",
+      "hunks": [
+        {
+          "old_start": 30,
+          "old_lines": 0,
+          "new_start": 30,
+          "new_lines": 6,
+          "patch": "@@ -30,0 +30,6 @@\n+@click.command()\n+@click.option(\"--format\", default=\"json\", help=\"Output format\")\n+def list_items(format):\n+    \"\"\"List all items.\"\"\"\n+    # Implementation here\n+    pass\n+"
+        }
+      ]
+    },
+    {
+      "path": "requirements.txt",
+      "status": "M",
+      "language": null,
+      "hunks": [
+        {
+          "old_start": 10,
+          "old_lines": 0,
+          "new_start": 10,
+          "new_lines": 2,
+          "patch": "@@ -10,0 +10,2 @@\n+fastapi>=0.100.0\n+uvicorn>=0.23.0\n+"
+        }
+      ]
+    }
+  ],
+  "commit_messages": [
+    "feat(api): add /v1/items endpoint",
+    "feat(cli): add list-items command"
+  ],
+  "pr": {
+    "title": "Add items listing functionality",
+    "body": "This PR adds the ability to list items via both API and CLI.",
+    "labels": ["feature", "api"],
+    "number": 123
+  }
+}

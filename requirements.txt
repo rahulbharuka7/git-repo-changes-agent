@@ -1,0 +1,8 @@
+pydantic>=2.0.0
+click>=8.0.0
+pygments>=2.14.0
+httpx>=0.24.0
+PyYAML>=6.0
+tomli>=2.0.0; python_version < "3.11"
+pytest>=7.0.0
+pytest-cov>=4.0.0
